@@ -10,7 +10,13 @@ Download or clone this repository and open PowerShell in the project folder. Win
 .\AdGuardify.ps1
 ```
 
-The read-only check shows active interfaces, their configured DNS servers, and the results of a normal DNS lookup and three advertising domain lookups. Look for a successful `example.com` lookup and `Blocked (0.0.0.0)` on the advertising domains. A timeout or lookup error is inconclusive. These probes use Windows DNS and do not test browser or VPN DNS separately.
+The read-only check shows active interfaces, their reported DNS servers, and the results of a normal DNS lookup and three advertising domain lookups. The DNS table distinguishes these sources:
+
+- **Static on PC** means Windows has a per-adapter manual DNS setting for that IP family.
+- **Automatic** means Windows reports DNS servers without a manual override for that family. IPv6 automatic DNS can come from router advertisements or DHCPv6.
+- **DHCP lease** lists the IPv4 DNS servers recorded in the adapter's DHCP lease, alongside the DHCP server's address. This is useful even if the PC overrides those servers. A DHCP lease listing public AdGuard DNS shows what the DHCP server supplied to this adapter. If the lease only lists your router's address, check the router's forwarding settings to identify its upstream resolver.
+
+The profile column recognizes AdGuard's public DNS addresses. Look for a successful `example.com` lookup and `Blocked (0.0.0.0)` on the advertising domains. A timeout or lookup error is inconclusive. These probes test Windows DNS on this PC. They cannot show which resolver answered each query or what another device, browser, or VPN uses.
 
 If you want to change the PC's DNS, pick the index of the active Ethernet or Wi-Fi adapter from the output. In PowerShell opened as Administrator, replace `12` with that index:
 

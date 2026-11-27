@@ -29,6 +29,54 @@ function Get-DnsState($Adapter, [string] $Family) {
     [pscustomobject] @{ Family = $Family; Addresses = $addresses }
 }
 
+function Get-DnsProfile([string[]] $Addresses, [string] $Family) {
+    if ($Addresses.Count -eq 0) { return '-' }
+    foreach ($name in 'Default', 'Family') {
+        $expected = $profiles[$name][$Family]
+        if (@($Addresses | Where-Object { $_ -notin $expected }).Count -eq 0) {
+            return "AdGuard $name"
+        }
+    }
+    if (@($Addresses | Where-Object { $_ -in ($profiles.Default[$Family] + $profiles.Family[$Family]) }).Count -gt 0) {
+        return 'Mixed DNS'
+    }
+    return 'Other'
+}
+
+function Get-DnsConfiguration($Adapter) {
+    $servers = Get-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex
+    $ipv4Key = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($Adapter.InterfaceGuid)"
+    $lease = if (Test-Path -LiteralPath $ipv4Key) { Get-ItemProperty -LiteralPath $ipv4Key }
+
+    foreach ($family in 'ipv4', 'ipv6') {
+        $number = if ($family -eq 'ipv4') { 2 } else { 23 }
+        $effective = @(($servers | Where-Object AddressFamily -eq $number).ServerAddresses |
+            Where-Object { $_ -and $_ -notin @('fec0:0:0:ffff::1', 'fec0:0:0:ffff::2', 'fec0:0:0:ffff::3') } |
+            ForEach-Object { ([ipaddress] $_).ToString() })
+        $static = (Get-DnsState $Adapter $family).Addresses
+        $source = if ($static.Count -gt 0) { 'Static on PC' } elseif ($effective.Count -gt 0) { 'Automatic' } else { '-' }
+
+        [pscustomobject] @{
+            Adapter = $Adapter.Name
+            'IP' = $family
+            Source = $source
+            'Reported DNS' = ($effective -join ', ')
+            Profile = Get-DnsProfile $effective $family
+        }
+    }
+
+    $offered = @(([string] $lease.DhcpNameServer -split '[,\s\x00]+') | Where-Object { $_ })
+    if ($lease.EnableDHCP -eq 1 -and $lease.DhcpServer -and $offered.Count -gt 0) {
+        [pscustomobject] @{
+            Adapter = $Adapter.Name
+            'IP' = 'ipv4'
+            Source = "DHCP lease ($($lease.DhcpServer))"
+            'Reported DNS' = ($offered -join ', ')
+            Profile = Get-DnsProfile $offered 'ipv4'
+        }
+    }
+}
+
 function Confirm-DnsState($State) {
     if ($State.Family -notin @('ipv4', 'ipv6') -or $null -eq $State.Addresses) {
         throw 'Invalid DNS state.'
@@ -91,8 +139,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Check') {
     $active = @(Get-NetAdapter | Where-Object Status -eq 'Up')
     $active | Select-Object Name, ifIndex, HardwareInterface | Format-Table -AutoSize | Out-Host
     if ($active.Count -gt 0) {
-        Get-DnsClientServerAddress -InterfaceIndex $active.ifIndex |
-            Format-Table InterfaceAlias, InterfaceIndex, AddressFamily, ServerAddresses -AutoSize | Out-Host
+        $active | ForEach-Object { Get-DnsConfiguration $_ } |
+            Format-Table -AutoSize -Wrap | Out-Host
     }
     foreach ($domain in 'example.com', 'doubleclick.net', 'googleadservices.com', 'pagead2.googlesyndication.com') {
         Test-DnsDomain $domain

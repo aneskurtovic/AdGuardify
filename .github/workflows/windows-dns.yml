@@ -1,0 +1,21 @@
+name: Windows DNS integration
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dns-round-trip:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Apply and restore DNS on the disposable runner
+        shell: powershell
+        run: .\tests\DnsRoundTrip.ps1
