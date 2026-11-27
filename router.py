@@ -26,7 +26,8 @@ def connect(args):
 
     def run(command):
         result = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-p", str(args.port),
+            ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+             "-o", "ConnectTimeout=8", "-p", str(args.port),
              "--", args.host, command],
             capture_output=True, text=True, timeout=40,
         )

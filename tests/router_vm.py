@@ -61,17 +61,22 @@ def openwrt_setup(guest, key):
     guest.sendline("")
     prompt = r"root@[^:\r\n]+:[^\r\n]*# "
     guest.expect(prompt)
+    guest.sendline("until ubus -t 2 call network.interface.lan status >/dev/null 2>&1; do sleep 1; done; printf '\\nAGF_%s\\n' READY")
+    guest.expect(r"[\r\n]AGF_READY[\r\n]", timeout=90)
     for command in [
         "mkdir -p /etc/dropbear",
         f"echo {shlex.quote(key)} >/etc/dropbear/authorized_keys",
         "chmod 600 /etc/dropbear/authorized_keys",
-        f"uci set network.lan.ipaddr='{LAB_ROUTER}'; uci commit network; /etc/init.d/network reload",
+        f"uci set network.lan.ipaddr='{LAB_ROUTER}' && uci commit network && /etc/init.d/network reload",
         "uci add_list dhcp.lan.dhcp_option='42,192.168.219.10'",
         "uci commit dhcp",
+        "/etc/init.d/dropbear restart",
         "/etc/init.d/dnsmasq restart",
     ]:
-        guest.sendline(command)
-        guest.expect(prompt)
+        guest.sendline(f"( {command} ); printf '\\nAGF_STATUS_%s\\n' $?")
+        guest.expect(r"[\r\n]AGF_STATUS_(\d+)[\r\n]")
+        if guest.match.group(1) != "0":
+            raise RuntimeError(f"OpenWrt console setup failed: {command}")
 
 
 def routeros_setup(guest, folder):
@@ -79,17 +84,17 @@ def routeros_setup(guest, folder):
     guest.sendline("admin")
     guest.expect(r"(?i)password:")
     guest.sendline("")
-    prompt = r"\[admin@[^]\r\n]+\]\s*>"
     password = secrets.token_hex(18)
-    while True:
-        choice = guest.expect([r"(?i)software license[^\r\n]*(?:\?|:)", r"(?i)new password\s*[>:]",
-                               r"(?i)(?:repeat|confirm|retype) [^\r\n]*password\s*[>:]", prompt])
-        if choice == 0:
-            guest.sendline("n")
-        elif choice in (1, 2):
-            guest.sendline(password)
-        else:
-            break
+    guest.expect(r"(?i)software license[^\r\n]*\?")
+    guest.sendline("n")
+    guest.expect(r"(?i)new password\s*>")
+    guest.logfile_read = None
+    guest.sendline(password)
+    guest.expect(r"(?i)repeat new password\s*>")
+    guest.sendline(password)
+    guest.expect(r"(?i)password changed")
+    guest.logfile_read = sys.stdout
+    guest.expect(r"\[admin@[^]\r\n]+\]\s*>")
 
     handler = partial(SimpleHTTPRequestHandler, directory=str(folder))
     with ThreadingHTTPServer((LAB_HOST, 0), handler) as server:
@@ -105,8 +110,9 @@ def routeros_setup(guest, folder):
                 f"/ip/dhcp-server/network/add address={LAB_SUBNET} gateway={LAB_ROUTER} dns-none=yes",
                 "/ip/dhcp-server/add name=lab interface=ether1 address-pool=lab disabled=no",
             ]:
-                guest.sendline(command)
-                guest.expect(prompt)
+                guest.sendline(f':do {{ {command}; :put ("AGF" . "_DONE") }} on-error={{:put ("AGF" . "_ERROR")}}')
+                if guest.expect([r"[\r\n]AGF_DONE[\r\n]", r"[\r\n]AGF_ERROR[\r\n]"]) != 0:
+                    raise RuntimeError(f"RouterOS console setup failed: {command}")
         finally:
             server.shutdown()
             thread.join()
