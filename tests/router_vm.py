@@ -67,11 +67,12 @@ def openwrt_setup(guest, key):
         "mkdir -p /etc/dropbear",
         f"echo {shlex.quote(key)} >/etc/dropbear/authorized_keys",
         "chmod 600 /etc/dropbear/authorized_keys",
-        f"uci set network.lan.ipaddr='{LAB_ROUTER}' && uci commit network && /etc/init.d/network reload",
+        f"uci set network.lan.ipaddr='{LAB_ROUTER}/24' && uci commit network && /etc/init.d/network reload",
         "uci add_list dhcp.lan.dhcp_option='42,192.168.219.10'",
         "uci commit dhcp",
         "/etc/init.d/dropbear restart",
         "/etc/init.d/dnsmasq restart",
+        f"ip -4 address show br-lan | grep -F '{LAB_ROUTER}/24'",
     ]:
         guest.sendline(f"( {command} ); printf '\\nAGF_STATUS_%s\\n' $?")
         guest.expect(r"[\r\n]AGF_STATUS_(\d+)[\r\n]")

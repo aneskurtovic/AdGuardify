@@ -103,7 +103,9 @@ class RouterOS:
     def read(self):
         output = self.run(self.query + (
             ':put ("ADGUARDIFY-DNS=" . [:tostr [/ip/dhcp-server/network/get $rows dns-server]]); '
-            ':put ("ADGUARDIFY-NONE=" . [:tostr [/ip/dhcp-server/network/get $rows dns-none]]); '
+            ':local dnsNone [:tostr [/ip/dhcp-server/network/get $rows dns-none]]; '
+            ':if ($dnsNone = "true" || $dnsNone = "yes") do={:put "ADGUARDIFY-NONE=yes"} '
+            'else={:put "ADGUARDIFY-NONE=no"}; '
             ':put ("ADGUARDIFY-OPTIONS=" . [:tostr [/ip/dhcp-server/network/get $rows dhcp-option]]); '
         ))
         fields = dict(line.strip().split("=", 1) for line in output.splitlines()
@@ -112,12 +114,13 @@ class RouterOS:
             raise RouterError("RouterOS did not return the DHCP network settings.")
         if fields["ADGUARDIFY-OPTIONS"]:
             raise RouterError("Review the network's custom DHCP options first.")
-        if fields["ADGUARDIFY-NONE"] not in {"true", "yes", "false", "no"}:
-            raise RouterError("RouterOS returned an unknown dns-none state.")
-        addresses = fields["ADGUARDIFY-DNS"].split(",") if fields["ADGUARDIFY-DNS"] else []
+        disabled = fields["ADGUARDIFY-NONE"]
+        if disabled not in {"true", "yes", "false", "no", ""}:
+            raise RouterError(f"RouterOS returned an unknown dns-none state: {disabled!r}.")
+        addresses = re.split("[,;]", fields["ADGUARDIFY-DNS"]) if fields["ADGUARDIFY-DNS"] else []
         return {
             "servers": [str(ipaddress.IPv4Address(address)) for address in addresses],
-            "disabled": fields["ADGUARDIFY-NONE"] in {"true", "yes"},
+            "disabled": disabled in {"true", "yes"},
         }
 
     def desired(self, previous, servers):
@@ -138,7 +141,11 @@ def change(router, previous, target):
             raise RouterError("The router did not return the expected DNS configuration.")
     except (RouterError, subprocess.SubprocessError, OSError) as error:
         try:
-            if router.read() != previous:
+            try:
+                current = router.read()
+            except (RouterError, ValueError, subprocess.SubprocessError, OSError):
+                current = None
+            if current != previous:
                 router.write(previous)
             if router.read() != previous:
                 raise RouterError("Rollback could not be verified.")
