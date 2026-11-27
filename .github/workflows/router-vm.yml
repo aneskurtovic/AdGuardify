@@ -25,6 +25,19 @@ jobs:
       - name: Install QEMU and serial console support
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 python3-pexpect
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 python3-pexpect udhcpc
+      - name: Create an isolated LAN for the firmware and DHCP client
+        run: |
+          sudo ip link add agf-lan type bridge
+          sudo ip addr add 192.168.219.2/24 dev agf-lan
+          sudo ip link set agf-lan up
+          sudo ip tuntap add dev agf-tap mode tap user "$USER"
+          sudo ip link set agf-tap master agf-lan
+          sudo ip link set agf-tap up
+          sudo ip netns add agf-client
+          sudo ip link add agf-client-peer type veth peer name eth0 netns agf-client
+          sudo ip link set agf-client-peer master agf-lan
+          sudo ip link set agf-client-peer up
+          sudo ip -n agf-client link set eth0 up
       - name: Check, plan, apply, and restore on real firmware
         run: /usr/bin/python3 -B tests/router_vm.py ${{ matrix.platform }}

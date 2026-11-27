@@ -31,7 +31,9 @@ IMAGES = {
         "fc690ac62f0244586baafeb6fc886f277a371ec31b6e7cccb61d237e848cdb6e",
     ),
 }
-SSH_PORT = 22226
+LAB_ROUTER = "192.168.219.1"
+LAB_HOST = "192.168.219.2"
+LAB_SUBNET = "192.168.219.0/24"
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -57,13 +59,14 @@ def download(platform, folder):
 def openwrt_setup(guest, key):
     guest.expect(r"Please press Enter to activate this console", timeout=120)
     guest.sendline("")
-    prompt = r"root@OpenWrt:[^\r\n]*# "
+    prompt = r"root@[^:\r\n]+:[^\r\n]*# "
     guest.expect(prompt)
     for command in [
         "mkdir -p /etc/dropbear",
         f"echo {shlex.quote(key)} >/etc/dropbear/authorized_keys",
         "chmod 600 /etc/dropbear/authorized_keys",
-        "uci add_list dhcp.lan.dhcp_option='42,192.168.1.10'",
+        f"uci set network.lan.ipaddr='{LAB_ROUTER}'; uci commit network; /etc/init.d/network reload",
+        "uci add_list dhcp.lan.dhcp_option='42,192.168.219.10'",
         "uci commit dhcp",
         "/etc/init.d/dnsmasq restart",
     ]:
@@ -79,8 +82,8 @@ def routeros_setup(guest, folder):
     prompt = r"\[admin@[^]\r\n]+\]\s*>"
     password = secrets.token_hex(18)
     while True:
-        choice = guest.expect([r"(?i)software license[^\r\n]*(?:\?|:)", r"(?i)new password[^:\r\n]*:",
-                               r"(?i)(?:repeat|confirm) [^:\r\n]*password[^:\r\n]*:", prompt])
+        choice = guest.expect([r"(?i)software license[^\r\n]*(?:\?|:)", r"(?i)new password\s*[>:]",
+                               r"(?i)(?:repeat|confirm|retype) [^\r\n]*password\s*[>:]", prompt])
         if choice == 0:
             guest.sendline("n")
         elif choice in (1, 2):
@@ -89,16 +92,18 @@ def routeros_setup(guest, folder):
             break
 
     handler = partial(SimpleHTTPRequestHandler, directory=str(folder))
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+    with ThreadingHTTPServer((LAB_HOST, 0), handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             for command in [
-                "/ip/address/add address=10.0.2.20/24 interface=ether1",
+                f"/ip/address/add address={LAB_ROUTER}/24 interface=ether1",
                 "/ip/service/enable ssh",
-                f"/tool/fetch url=http://10.0.2.2:{server.server_port}/id_ed25519.pub dst-path=lab.pub",
+                f"/tool/fetch url=http://{LAB_HOST}:{server.server_port}/id_ed25519.pub dst-path=lab.pub",
                 "/user/ssh-keys/import public-key-file=lab.pub user=admin",
-                "/ip/dhcp-server/network/add address=192.168.88.0/24 gateway=192.168.88.1 dns-none=yes",
+                "/ip/pool/add name=lab ranges=192.168.219.50-192.168.219.70",
+                f"/ip/dhcp-server/network/add address={LAB_SUBNET} gateway={LAB_ROUTER} dns-none=yes",
+                "/ip/dhcp-server/add name=lab interface=ether1 address-pool=lab disabled=no",
             ]:
                 guest.sendline(command)
                 guest.expect(prompt)
@@ -110,7 +115,7 @@ def routeros_setup(guest, folder):
 def connect_test_key():
     for _ in range(20):
         result = subprocess.run(
-            ["ssh-keyscan", "-T", "2", "-p", str(SSH_PORT), "127.0.0.1"],
+            ["ssh-keyscan", "-T", "2", LAB_ROUTER],
             capture_output=True, text=True,
         )
         if result.stdout.strip():
@@ -122,28 +127,41 @@ def connect_test_key():
 
 
 def round_trip(platform, folder):
-    target, scope = ("root", "lan") if platform == "openwrt" else ("admin", "192.168.88.0/24")
+    target, scope = ("root", "lan") if platform == "openwrt" else ("admin", LAB_SUBNET)
     backup = folder / "backup.json"
-    common = ["--platform", platform, "--host", f"{target}@127.0.0.1",
-              "--port", str(SSH_PORT), "--scope", scope]
+    common = ["--platform", platform, "--host", f"{target}@{LAB_ROUTER}", "--scope", scope]
+    client_script = folder / "print-dhcp-dns"
+    client_script.write_text('#!/bin/sh\nif [ "$1" = bound ]; then echo "DNS=$dns"; fi\n')
+    client_script.chmod(0o700)
 
     def cli(action, *flags):
         return subprocess.check_output([sys.executable, "-B", str(ROOT / "router.py"),
                                         action, *common, *flags], text=True)
 
+    def client_dns():
+        output = subprocess.check_output(
+            ["sudo", "ip", "netns", "exec", "agf-client", "udhcpc", "-n", "-q", "-t", "4",
+             "-T", "2", "-i", "eth0", "-s", str(client_script)], text=True,
+        )
+        return next(line[4:].split() for line in output.splitlines() if line.startswith("DNS="))
+
     original = json.loads(cli("check"))
-    expected = (["42,192.168.1.10", "6,94.140.14.15,94.140.15.16"] if platform == "openwrt"
+    expected = (["42,192.168.219.10", "6,94.140.14.15,94.140.15.16"] if platform == "openwrt"
                 else {"servers": ["94.140.14.15", "94.140.15.16"], "disabled": False})
-    initial = ["42,192.168.1.10"] if platform == "openwrt" else {"servers": [], "disabled": True}
+    initial = ["42,192.168.219.10"] if platform == "openwrt" else {"servers": [], "disabled": True}
+    initial_dns = [LAB_ROUTER] if platform == "openwrt" else []
     assert original == initial, original
+    assert client_dns() == initial_dns
     assert json.loads(cli("plan", "--profile", "family")) == {"before": original, "after": expected}
     assert json.loads(cli("check")) == original
     assert "Saved and verified." in cli("apply", "--profile", "family", "--backup", str(backup))
     assert json.loads(cli("check")) == expected
+    assert client_dns() == ["94.140.14.15", "94.140.15.16"]
     assert "Saved and verified." not in cli("apply", "--profile", "family", "--backup", str(backup))
     assert "Saved and verified." in cli("restore", "--backup", str(backup))
     assert json.loads(cli("check")) == original
-    print(f"{platform}: verified plan, apply, repeat apply, and restore against firmware.")
+    assert client_dns() == initial_dns
+    print(f"{platform}: verified plan, apply, repeat apply, restore, and real DHCP leases.")
 
 
 def main(platform):
@@ -160,12 +178,11 @@ def main(platform):
         key_share = folder / "public-key"
         key_share.mkdir()
         shutil.copy(public_key, key_share)
-        net, ip = ("192.168.1.0/24", "192.168.1.1") if platform == "openwrt" else ("10.0.2.0/24", "10.0.2.20")
         guest = pexpect.spawn(
             "qemu-system-x86_64",
             ["-m", "256", "-nographic", "-monitor", "none",
              "-drive", f"file={image},format=raw", "-nic",
-             f"user,model=e1000,net={net},hostfwd=tcp:127.0.0.1:{SSH_PORT}-{ip}:22"],
+             "tap,model=e1000,ifname=agf-tap,script=no,downscript=no"],
             encoding="utf-8", codec_errors="replace", timeout=35,
         )
         guest.logfile_read = sys.stdout

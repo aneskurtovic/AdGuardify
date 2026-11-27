@@ -43,7 +43,7 @@ Apply and restore show the saved and proposed DNS settings for each family that 
 
 ## Home network
 
-Follow the [router guide](docs/router.md) to set up DNS for multiple devices. The router changes are manual because the settings and supported features vary by model and firmware.
+Use the [router guide](docs/router.md) to configure multiple devices. The guide covers the SSH tool for OpenWrt and MikroTik RouterOS and manual setup for other routers.
 
 DNS filtering works at the domain level. Ads served from the same domain as the content may still load. Devices, VPNs, or browsers that select another resolver may use different filtering rules. AdGuardify uses the public resolver addresses and leaves encrypted DNS configuration to Windows or the router.
 

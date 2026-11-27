@@ -1,5 +1,29 @@
 # Set up AdGuard DNS on your router
 
+## OpenWrt and MikroTik RouterOS
+
+`router.py` manages the IPv4 DNS servers that one DHCP scope advertises to clients. It needs Python 3.9 or later and OpenSSH. Use an SSH key with an account authorized to configure DHCP and verify the router's SSH host key before running the tool. Use a computer on the LAN.
+
+| Platform | SSH destination example | Scope example |
+| --- | --- | --- |
+| `openwrt` | `root@192.168.1.1` | `lan` (named dnsmasq DHCP section) |
+| `routeros` | `admin@192.168.88.1` | `192.168.88.0/24` (existing DHCP network) |
+
+Run a read-only discovery and preview first, then apply and keep the backup somewhere private. The commands below use OpenWrt. For RouterOS, substitute the platform, SSH destination, and scope from your own configuration.
+
+```text
+python router.py check --platform openwrt --host root@192.168.1.1 --scope lan
+python router.py plan --platform openwrt --host root@192.168.1.1 --scope lan --profile default
+python router.py apply --platform openwrt --host root@192.168.1.1 --scope lan --profile default --backup router-dns.json
+python router.py restore --platform openwrt --host root@192.168.1.1 --scope lan --backup router-dns.json
+```
+
+`--profile family` selects Family Protection. Both profiles set DHCPv4 option 6. OpenWrt restarts dnsmasq when it applies or restores the change, which can briefly interrupt router-provided DNS. After apply or restore, reconnect a device using automatic DNS so it renews its lease and run `AdGuardify.ps1 -Verify` from Windows to verify the result.
+
+Clients will use the public resolvers directly, which can affect local hostnames. If you need the router to resolve internal names, use the forwarding setup below. Configure IPv6 DNS separately if the router advertises it over IPv6. See the [OpenWrt DHCP documentation](https://openwrt.org/docs/guide-user/base-system/dhcp_configuration) and [MikroTik DHCP server documentation](https://manual.mikrotik.com/docs/network-management/dhcp/server/).
+
+## Manual setup
+
 1. Open your router's administration page using its app or the network's default gateway address. Save the current DNS settings or export the router configuration if your router offers that option.
 2. Pick one profile. Use the same profile for both address families.
 

@@ -78,6 +78,8 @@ class OpenWrt:
         return [value for value in previous if not dns_option(value)] + [option]
 
     def write(self, values):
+        if not isinstance(values, list) or any(not isinstance(value, str) or "\n" in value for value in values):
+            raise RouterError("Invalid OpenWrt DHCP options in backup.")
         commands = [
             'test -z "$(uci changes dhcp)"',
             f"trap 'uci -q revert {self.option} || true' EXIT",
@@ -121,7 +123,7 @@ class RouterOS:
         return {"servers": servers, "disabled": False}
 
     def write(self, values):
-        if type(values["disabled"]) is not bool:
+        if not isinstance(values, dict) or type(values.get("disabled")) is not bool or not isinstance(values.get("servers"), list):
             raise RouterError("Invalid RouterOS DNS setting in backup.")
         addresses = ",".join(str(ipaddress.IPv4Address(address)) for address in values["servers"])
         disabled = "yes" if values["disabled"] else "no"

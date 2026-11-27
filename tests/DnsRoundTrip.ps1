@@ -5,9 +5,10 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 
 $script = Join-Path $PSScriptRoot '..\AdGuardify.ps1'
-$adapter = Get-NetIPConfiguration -All | Where-Object {
-    $_.IPv4DefaultGateway -and $_.NetAdapter.HardwareInterface -and $_.NetAdapter.Status -eq 'Up'
-} | Select-Object -First 1 -ExpandProperty NetAdapter
+$routedIndexes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0').InterfaceIndex
+$adapter = Get-NetAdapter -Physical | Where-Object {
+    $_.Status -eq 'Up' -and $_.ifIndex -in $routedIndexes
+} | Select-Object -First 1
 if (-not $adapter) { throw 'The runner has no connected hardware adapter with an IPv4 gateway.' }
 
 $index = $adapter.ifIndex
