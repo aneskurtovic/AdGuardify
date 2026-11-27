@@ -9,7 +9,10 @@ param(
     [uint32] $InterfaceIndex,
 
     [Parameter(Mandatory, ParameterSetName = 'Restore')]
-    [string] $RestoreFrom
+    [string] $RestoreFrom,
+
+    [Parameter(ParameterSetName = 'Check')]
+    [switch] $Verify
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,6 +93,11 @@ function Confirm-DnsState($State) {
     }
 }
 
+function Format-DnsState($State) {
+    if ($State.Addresses.Count -eq 0) { return 'Automatic' }
+    return (@($State.Addresses | ForEach-Object { ([ipaddress] $_).ToString() }) -join ', ')
+}
+
 function Invoke-Netsh([string[]] $CommandArguments) {
     $output = & netsh.exe @CommandArguments
     if ($LASTEXITCODE -ne 0) {
@@ -111,39 +119,86 @@ function Set-DnsState($Adapter, $State) {
     }
 
     $actual = Get-DnsState $Adapter $family
-    $expectedList = @($addresses | ForEach-Object { ([ipaddress] $_).ToString() })
-    $actualList = @($actual.Addresses | ForEach-Object { ([ipaddress] $_).ToString() })
-    if (($expectedList -join ',') -ne ($actualList -join ',')) {
+    if ((Format-DnsState $State) -ne (Format-DnsState $actual)) {
         throw "Windows did not save the expected $family DNS settings."
     }
 }
 
-function Test-DnsDomain([string] $Domain) {
+function Get-DnsProbe([string] $Domain, [string] $Server) {
+    $params = @{ Name = $Domain; Type = 'A'; DnsOnly = $true; NoHostsFile = $true; QuickTimeout = $true }
+    if ($Server) { $params.Server = $Server }
     try {
-        $records = Resolve-DnsName -Name $Domain -Type A -DnsOnly -NoHostsFile -QuickTimeout
-        $addresses = @($records | Where-Object Type -eq A | ForEach-Object IPAddress)
-        if ($addresses.Count -eq 0) {
-            $result = 'No A record'
-        } elseif (@($addresses | Where-Object { $_ -ne '0.0.0.0' }).Count -eq 0) {
-            $result = 'Blocked (0.0.0.0)'
-        } else {
-            $result = $addresses -join ', '
+        $records = @(Resolve-DnsName @params)
+        return [pscustomobject] @{
+            Addresses = @($records | Where-Object Type -eq A | ForEach-Object IPAddress)
+            Aliases = @($records | Where-Object Type -eq CNAME | ForEach-Object NameHost)
+            Error = $null
         }
     } catch {
-        $result = $_.FullyQualifiedErrorId
+        return [pscustomobject] @{ Addresses = @(); Aliases = @(); Error = $_.FullyQualifiedErrorId.Split(',')[0] }
     }
-    [pscustomobject] @{ Domain = $Domain; Result = $result }
+}
+
+function Format-DnsProbe($Probe) {
+    if ($Probe.Error) { return $Probe.Error }
+    if ($Probe.Addresses.Count -eq 0) { return 'No A record' }
+    if (@($Probe.Addresses | Where-Object { $_ -ne '0.0.0.0' }).Count -eq 0) { return 'Blocked (0.0.0.0)' }
+    return $Probe.Addresses -join ', '
+}
+
+function Test-DnsResolver([string] $Server, [string] $Source) {
+    $normal = Get-DnsProbe 'example.com' $Server
+    $works = @($normal.Addresses | Where-Object { $_ -ne '0.0.0.0' }).Count -gt 0
+    $adResult = 'Inconclusive'
+    $familyResult = 'Inconclusive'
+    if ($works) {
+        $ad = Get-DnsProbe 'doubleclick.net' $Server
+        if ($ad.Addresses.Count -gt 0) {
+            $adResult = if ((Format-DnsProbe $ad) -eq 'Blocked (0.0.0.0)') { 'Blocked' } else { 'Resolved' }
+        }
+        $google = Get-DnsProbe 'www.google.com' $Server
+        if (@($google.Aliases | Where-Object { $_.TrimEnd('.') -eq 'forcesafesearch.google.com' }).Count -gt 0) {
+            $familyResult = 'SafeSearch alias observed'
+        } elseif ($google.Addresses.Count -gt 0) {
+            $familyResult = 'SafeSearch alias absent'
+        }
+    }
+    [pscustomobject] @{
+        Resolver = if ($Server) { $Server } else { 'Windows' }
+        Control = if ($works) { 'Resolved' } elseif ($normal.Error -eq '10051') { 'Network unreachable' } else { Format-DnsProbe $normal }
+        AdTest = $adResult
+        FamilyTest = $familyResult
+        Source = $Source
+    }
 }
 
 if ($PSCmdlet.ParameterSetName -eq 'Check') {
     $active = @(Get-NetAdapter | Where-Object Status -eq 'Up')
     $active | Select-Object Name, ifIndex, HardwareInterface | Format-Table -AutoSize | Out-Host
-    if ($active.Count -gt 0) {
-        $active | ForEach-Object { Get-DnsConfiguration $_ } |
-            Format-Table -AutoSize -Wrap | Out-Host
+    $configuration = @($active | ForEach-Object { Get-DnsConfiguration $_ })
+    $configuration | Format-Table -AutoSize -Wrap | Out-Host
+    if ($Verify) {
+        $targets = [ordered] @{}
+        foreach ($row in $configuration) {
+            foreach ($server in ($row.'Reported DNS' -split ', ' | Where-Object { $_ })) {
+                $label = "$($row.Adapter): $($row.Source)"
+                $targets[$server] = @($targets[$server] | Where-Object { $_ }) + $label
+            }
+        }
+        foreach ($route in (Get-NetRoute -DestinationPrefix '0.0.0.0/0', '::/0' -ErrorAction SilentlyContinue)) {
+            if ($route.NextHop -in @('0.0.0.0', '::') -or $route.InterfaceIndex -notin $active.ifIndex) { continue }
+            $server = $route.NextHop
+            if ($server -like 'fe80:*' -and $server -notlike '*%*') { $server += "%$($route.InterfaceIndex)" }
+            $targets[$server] = @($targets[$server] | Where-Object { $_ }) + "$($route.InterfaceAlias): gateway"
+        }
+        Test-DnsResolver '' 'System lookup'
+        foreach ($target in $targets.GetEnumerator()) {
+            Test-DnsResolver $target.Key (($target.Value | Select-Object -Unique) -join '; ')
+        }
+        return
     }
     foreach ($domain in 'example.com', 'doubleclick.net', 'googleadservices.com', 'pagead2.googlesyndication.com') {
-        Test-DnsDomain $domain
+        [pscustomobject] @{ Domain = $domain; Result = Format-DnsProbe (Get-DnsProbe $domain) }
     }
     return
 }
@@ -187,6 +242,20 @@ if ($PSCmdlet.ParameterSetName -eq 'Apply') {
 }
 
 foreach ($state in $desired) { Confirm-DnsState $state }
+$previous = @(foreach ($state in $desired) { Get-DnsState $adapter $state.Family })
+foreach ($state in $previous) { Confirm-DnsState $state }
+$changes = @(for ($i = 0; $i -lt $desired.Count; $i++) {
+    $before = Format-DnsState $previous[$i]
+    $after = Format-DnsState $desired[$i]
+    if ($before -ne $after) {
+        Write-Host "$($desired[$i].Family): $before -> $after"
+        $i
+    }
+})
+if ($changes.Count -eq 0) {
+    Write-Host "DNS settings already match on $($adapter.Name)."
+    return
+}
 if (-not $PSCmdlet.ShouldProcess("$($adapter.Name) (index $($adapter.ifIndex))", $action)) { return }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -195,8 +264,6 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     throw 'Open PowerShell as Administrator to apply or restore DNS settings.'
 }
 
-$previous = @(foreach ($state in $desired) { Get-DnsState $adapter $state.Family })
-foreach ($state in $previous) { Confirm-DnsState $state }
 $backupDir = Join-Path $env:LOCALAPPDATA 'AdGuardify\backups'
 New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 $backupPath = Join-Path $backupDir "$([guid]::NewGuid()).json"
@@ -206,7 +273,7 @@ Write-Host "DNS backup saved to $backupPath"
 
 $attempted = [System.Collections.Generic.List[object]]::new()
 try {
-    for ($i = 0; $i -lt $desired.Count; $i++) {
+    foreach ($i in $changes) {
         $attempted.Add($previous[$i])
         Set-DnsState $adapter $desired[$i]
     }

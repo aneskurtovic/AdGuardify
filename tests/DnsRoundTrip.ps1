@@ -47,9 +47,34 @@ try {
     Assert-Servers 23 '2a10:50c0::ad1:ff,2a10:50c0::ad2:ff'
     Write-Host 'Applied Default over automatic DNS.'
 
+    & $script -InterfaceIndex $index -Profile Default
+    if (@(Get-ChildItem -LiteralPath $directory -Filter '*.json').Count -ne 1) {
+        throw 'Reapplying a matching profile created an unnecessary backup.'
+    }
+
+    function netsh.exe {
+        if ($args[1] -eq 'ipv6' -and $args[5] -eq 'address=2a10:50c0::bad1:ff') {
+            Assert-Servers 2 '94.140.14.15,94.140.15.16'
+            throw 'Injected second-family write failure.'
+        }
+        & "$env:SystemRoot\System32\netsh.exe" @args
+    }
+    try {
+        & $script -InterfaceIndex $index -Profile Family
+        throw 'Expected an injected write failure.'
+    } catch {
+        if ($_.Exception.Message -ne 'Injected second-family write failure.') { throw }
+    } finally {
+        Remove-Item Function:\netsh.exe
+    }
+    Assert-Servers 2 '94.140.14.14,94.140.15.15'
+    Assert-Servers 23 '2a10:50c0::ad1:ff,2a10:50c0::ad2:ff'
+    Write-Host 'Rolled back IPv4 after a simulated IPv6 write failure.'
+
+    $existingBackups = @(Get-ChildItem -LiteralPath $directory -Filter '*.json').FullName
     & $script -InterfaceIndex $index -Profile Family
     $staticBackup = (Get-ChildItem -LiteralPath $directory -Filter '*.json' |
-        Where-Object FullName -ne $originalBackup).FullName
+        Where-Object FullName -notin $existingBackups).FullName
     Assert-Servers 2 '94.140.14.15,94.140.15.16'
     Assert-Servers 23 '2a10:50c0::bad1:ff,2a10:50c0::bad2:ff'
     Write-Host 'Applied Family over static DNS.'

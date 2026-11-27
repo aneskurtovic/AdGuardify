@@ -37,6 +37,10 @@ Each change saves the previous static or automatic DNS configuration in `%LOCALA
 
 If you already use AdGuard DNS through your router, start with the read-only check. Use the setup command if you want the PC to use that profile directly.
 
+Run `.\AdGuardify.ps1 -Verify | Format-Table -AutoSize -Wrap` for direct probes of the Windows resolver, configured DNS addresses, and active default gateways. It reports whether a normal domain resolves, whether the ad sample returns a blocking response, and whether Google returns its SafeSearch alias. The alias is evidence of Google SafeSearch on that DNS path. An unreachable gateway can still route traffic without providing DNS. Direct probes use a server address and do not establish which server Windows or a browser chose.
+
+Apply and restore show the saved and proposed DNS settings for each family that would change. Reapplying the same settings skips the write and backup.
+
 ## Home network
 
 Follow the [router guide](docs/router.md) to set up DNS for multiple devices. The router changes are manual because the settings and supported features vary by model and firmware.
