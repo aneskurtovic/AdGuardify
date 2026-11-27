@@ -53,7 +53,7 @@ try {
     }
 
     function netsh.exe {
-        if ($args[1] -eq 'ipv6' -and $args[5] -eq 'address=2a10:50c0::bad1:ff') {
+        if ($args[1] -eq 'ipv6' -and $args -contains 'address=2a10:50c0::bad1:ff') {
             Assert-Servers 2 '94.140.14.15,94.140.15.16'
             throw 'Injected second-family write failure.'
         }

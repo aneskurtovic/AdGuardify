@@ -1,0 +1,30 @@
+name: Router firmware integration
+
+on:
+  push:
+    paths: ['router.py', 'tests/router_vm.py', '.github/workflows/router-vm.yml']
+  pull_request:
+    paths: ['router.py', 'tests/router_vm.py', '.github/workflows/router-vm.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  router:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [openwrt, routeros]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install QEMU and serial console support
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 python3-pexpect
+      - name: Check, plan, apply, and restore on real firmware
+        run: /usr/bin/python3 -B tests/router_vm.py ${{ matrix.platform }}
