@@ -1,5 +1,32 @@
 # Set up AdGuard DNS on your router
 
+Use the [ZTE ZXHN F6600P steps](#zte-zxhn-f6600p-telemach-bih) for the Telemach BiH router, the SSH tool for OpenWrt or MikroTik RouterOS, or the [manual setup](#manual-setup) for other routers.
+
+## ZTE ZXHN F6600P (Telemach BiH)
+
+These menu labels were checked on firmware `V9.0.12P28N3B`. The router can hand out AdGuard DNS over DHCPv4 and also filter through its own DNS relay. Configure both paths if the router is still advertised as a resolver.
+
+1. Connect to the router's network and open its default gateway in your browser (`http://192.168.1.1/` on the tested network). Check the router label for its web login. If the first sign-in asks you to choose a new password, complete that step in the browser. If the login or DNS fields are unavailable, contact Telemach support. [Telemach BiH support](https://telemach.ba/podrska/kontakt/kontaktirajte-nas/)
+2. Open **Local Network → LAN → IPv4 → DHCP Server**. Record the current **ISP DNS** setting and any custom DNS addresses. Set **ISP DNS** to **Off**, enter `94.140.14.14` as **Primary DNS** and `94.140.15.15` as **Secondary DNS**, and click **Apply**. This controls what clients receive in their IPv4 DHCP lease.
+3. Open **Local Network → DNS** and expand **DNS**. Record the current server values. Set **IPv4 DNS Server1** and **IPv4 DNS Server2** to the same two addresses and click **Apply**. This setting covered queries sent to the router's IPv4 address and to its IPv6 link-local address on the tested firmware.
+4. Leave the public IPv6 DNS fields empty when the network has no working IPv6 internet route. The router can still answer queries over its local IPv6 address and forward them to the IPv4 upstreams. If your network has IPv6 internet service, verify every advertised resolver and use the matching profile if you configure IPv6 DNS separately.
+5. Reconnect a device using automatic DNS. In Windows, run the checks below. The **DHCP lease** row should show both AdGuard IPv4 addresses, a normal domain should resolve, and the ad samples should be blocked. In `-Verify`, check any router resolver listed under **Resolver** individually. If a previously queried ad domain still resolves through the router immediately after applying, retry after its cached answer expires.
+
+   ```powershell
+   .\AdGuardify.ps1
+   .\AdGuardify.ps1 -Verify | Format-Table -AutoSize -Wrap
+   ```
+
+   If the test PC has static AdGuard DNS, the **DHCP lease** row can still verify the router's IPv4 offer. Pass router DNS addresses explicitly if the static settings hide them. Replace the addresses and interface index with those from your network:
+
+   ```powershell
+   .\AdGuardify.ps1 -Verify -DnsServer '192.168.1.1', 'fe80::1%18' | Format-Table -AutoSize -Wrap
+   ```
+
+   Expect `Blocked` in **AdTest** on each filtering path. `Partial` means some test domains still resolve. Use a device with automatic DNS to verify the normal client path. Repeat on guest Wi-Fi if it uses a separate DHCP scope.
+
+To roll back, restore the recorded values on both pages and reconnect your test device. For the tested router, the previous settings were **ISP DNS On** and `0.0.0.0` in both **IPv4 DNS Server** fields.
+
 ## OpenWrt and MikroTik RouterOS
 
 `router.py` manages the IPv4 DNS servers that one DHCP scope advertises to clients. It needs Python 3.9 or later and OpenSSH. Use an SSH key with an account authorized to configure DHCP and verify the router's SSH host key before running the tool. Use a computer on the LAN.

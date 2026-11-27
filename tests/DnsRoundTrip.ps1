@@ -4,6 +4,8 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     throw 'This test changes DNS and is intended for a disposable GitHub-hosted runner.'
 }
 
+& (Join-Path $PSScriptRoot 'DnsVerify.ps1')
+
 $script = Join-Path $PSScriptRoot '..\AdGuardify.ps1'
 $routedIndexes = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0').InterfaceIndex
 $adapter = Get-NetAdapter -Physical | Where-Object {

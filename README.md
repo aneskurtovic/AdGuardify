@@ -37,13 +37,21 @@ Each change saves the previous static or automatic DNS configuration in `%LOCALA
 
 If you already use AdGuard DNS through your router, start with the read-only check. Use the setup command if you want the PC to use that profile directly.
 
-Run `.\AdGuardify.ps1 -Verify | Format-Table -AutoSize -Wrap` for direct probes of the Windows resolver, configured DNS addresses, and active default gateways. It reports whether a normal domain resolves, whether the ad sample returns a blocking response, and whether Google returns its SafeSearch alias. The alias is evidence of Google SafeSearch on that DNS path. An unreachable gateway can still route traffic without providing DNS. Direct probes use a server address and do not establish which server Windows or a browser chose.
+Run `.\AdGuardify.ps1 -Verify | Format-Table -AutoSize -Wrap` for probes through the Windows resolver and direct probes of reported DNS addresses, DHCP lease offers, and active default gateways. `AdTest` is `Blocked` when all three ad domains are blocked, `Resolved` when all three resolve, `Partial` when some resolve and the rest are blocked or inconclusive, and `Inconclusive` when the remaining results cannot establish blocking. The Google SafeSearch alias is evidence of SafeSearch on the tested DNS path. A gateway may route traffic without answering DNS.
+
+To include a router DNS address hidden by a static override, pass it explicitly. Replace the example link-local address and the adapter index after `%` with the values for your network:
+
+```powershell
+.\AdGuardify.ps1 -Verify -DnsServer '192.168.1.1', 'fe80::1%18' | Format-Table -AutoSize -Wrap
+```
+
+Use a client configured for automatic DNS to verify what devices actually use after a router change. Direct probes tell you how the queried resolver responded. If the public IPv6 resolvers show `Network unreachable`, check the router's local IPv6 DNS separately. A link-local router resolver can still answer and forward queries over IPv4.
 
 Apply and restore show the saved and proposed DNS settings for each family that would change. Reapplying the same settings skips the write and backup.
 
 ## Home network
 
-Use the [router guide](docs/router.md) to configure multiple devices. The guide covers the SSH tool for OpenWrt and MikroTik RouterOS and manual setup for other routers.
+Use the [router guide](docs/router.md) to configure multiple devices. It includes [tested steps for the Telemach BiH ZTE ZXHN F6600P](docs/router.md#zte-zxhn-f6600p-telemach-bih), the SSH tool for OpenWrt and MikroTik RouterOS, and manual setup for other routers.
 
 DNS filtering works at the domain level. Ads served from the same domain as the content may still load. Devices, VPNs, or browsers that select another resolver may use different filtering rules. AdGuardify uses the public resolver addresses and leaves encrypted DNS configuration to Windows or the router.
 

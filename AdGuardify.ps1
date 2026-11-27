@@ -12,7 +12,10 @@ param(
     [string] $RestoreFrom,
 
     [Parameter(ParameterSetName = 'Check')]
-    [switch] $Verify
+    [switch] $Verify,
+
+    [Parameter(ParameterSetName = 'Check')]
+    [ipaddress[]] $DnsServer
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +25,14 @@ $profiles = @{
 }
 $stacks = @{ ipv4 = 'Tcpip'; ipv6 = 'Tcpip6' }
 $families = @{ ipv4 = 'InterNetwork'; ipv6 = 'InterNetworkV6' }
+$adDomains = 'doubleclick.net', 'googleadservices.com', 'pagead2.googlesyndication.com'
+
+if ($DnsServer -and -not $Verify) { throw 'Use -DnsServer with -Verify.' }
+foreach ($server in $DnsServer) {
+    if ($server.IsIPv6LinkLocal -and $server.ScopeId -eq 0) {
+        throw 'Include the adapter index with an IPv6 link-local DNS address, for example fe80::1%18.'
+    }
+}
 
 function Get-DnsState($Adapter, [string] $Family) {
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$($stacks[$Family])\Parameters\Interfaces\$($Adapter.InterfaceGuid)"
@@ -46,6 +57,13 @@ function Get-DnsProfile([string[]] $Addresses, [string] $Family) {
     return 'Other'
 }
 
+function Format-DnsServer([ipaddress] $Address, [uint32] $InterfaceIndex) {
+    if ($Address.IsIPv6LinkLocal -and $Address.ScopeId -eq 0) {
+        return "$Address%$InterfaceIndex"
+    }
+    return $Address.ToString()
+}
+
 function Get-DnsConfiguration($Adapter) {
     $servers = Get-DnsClientServerAddress -InterfaceIndex $Adapter.ifIndex
     $ipv4Key = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($Adapter.InterfaceGuid)"
@@ -55,7 +73,7 @@ function Get-DnsConfiguration($Adapter) {
         $number = if ($family -eq 'ipv4') { 2 } else { 23 }
         $effective = @(($servers | Where-Object AddressFamily -eq $number).ServerAddresses |
             Where-Object { $_ -and $_ -notin @('fec0:0:0:ffff::1', 'fec0:0:0:ffff::2', 'fec0:0:0:ffff::3') } |
-            ForEach-Object { ([ipaddress] $_).ToString() })
+            ForEach-Object { Format-DnsServer $_ $Adapter.ifIndex })
         $static = (Get-DnsState $Adapter $family).Addresses
         $source = if ($static.Count -gt 0) { 'Static on PC' } elseif ($effective.Count -gt 0) { 'Automatic' } else { '-' }
 
@@ -152,10 +170,16 @@ function Test-DnsResolver([string] $Server, [string] $Source) {
     $adResult = 'Inconclusive'
     $familyResult = 'Inconclusive'
     if ($works) {
-        $ad = Get-DnsProbe 'doubleclick.net' $Server
-        if ($ad.Addresses.Count -gt 0) {
-            $adResult = if ((Format-DnsProbe $ad) -eq 'Blocked (0.0.0.0)') { 'Blocked' } else { 'Resolved' }
+        $blocked = 0
+        $resolved = 0
+        foreach ($domain in $adDomains) {
+            $ad = Get-DnsProbe $domain $Server
+            if ((Format-DnsProbe $ad) -eq 'Blocked (0.0.0.0)') { $blocked++ }
+            elseif ($ad.Addresses.Count -gt 0) { $resolved++ }
         }
+        if ($blocked -eq $adDomains.Count) { $adResult = 'Blocked' }
+        elseif ($resolved -eq $adDomains.Count) { $adResult = 'Resolved' }
+        elseif ($resolved -gt 0) { $adResult = 'Partial' }
         $google = Get-DnsProbe 'www.google.com' $Server
         if (@($google.Aliases | Where-Object { $_.TrimEnd('.') -eq 'forcesafesearch.google.com' }).Count -gt 0) {
             $familyResult = 'SafeSearch alias observed'
@@ -187,9 +211,12 @@ if ($PSCmdlet.ParameterSetName -eq 'Check') {
         }
         foreach ($route in (Get-NetRoute -DestinationPrefix '0.0.0.0/0', '::/0' -ErrorAction SilentlyContinue)) {
             if ($route.NextHop -in @('0.0.0.0', '::') -or $route.InterfaceIndex -notin $active.ifIndex) { continue }
-            $server = $route.NextHop
-            if ($server -like 'fe80:*' -and $server -notlike '*%*') { $server += "%$($route.InterfaceIndex)" }
+            $server = Format-DnsServer $route.NextHop $route.InterfaceIndex
             $targets[$server] = @($targets[$server] | Where-Object { $_ }) + "$($route.InterfaceAlias): gateway"
+        }
+        foreach ($address in $DnsServer) {
+            $server = $address.ToString()
+            $targets[$server] = @($targets[$server] | Where-Object { $_ }) + 'Explicit DNS server'
         }
         Test-DnsResolver '' 'System lookup'
         foreach ($target in $targets.GetEnumerator()) {
@@ -197,7 +224,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Check') {
         }
         return
     }
-    foreach ($domain in 'example.com', 'doubleclick.net', 'googleadservices.com', 'pagead2.googlesyndication.com') {
+    foreach ($domain in (@('example.com') + $adDomains)) {
         [pscustomobject] @{ Domain = $domain; Result = Format-DnsProbe (Get-DnsProbe $domain) }
     }
     return
